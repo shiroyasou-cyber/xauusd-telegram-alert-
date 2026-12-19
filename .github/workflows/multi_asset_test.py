@@ -1,7 +1,6 @@
 
 import json
 import urllib.request
-import urllib.error
 from datetime import datetime, timezone
 
 ASSETS = [
@@ -10,7 +9,7 @@ ASSETS = [
     ("EURUSD", "BiQuote"),
     ("US30", "BiQuote"),
     ("AUDJPY", "BiQuote"),
-    ("BTCUSDT", "Bybit"),
+    ("BTCUSDT", "Binance Spot"),
 ]
 
 def get_json(url):
@@ -60,53 +59,39 @@ def test_biquote(symbol):
 
     return len(closed)
 
-def test_bybit():
-    endpoints = [
-        "https://api.bybit.com",
-        "https://api.bytick.com",
+def test_binance():
+    url = (
+        "https://data-api.binance.vision/api/v3/klines"
+        "?symbol=BTCUSDT&interval=5m&limit=10"
+    )
+
+    candles = get_json(url)
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+
+    closed = [
+        c for c in candles
+        if int(c[6]) < now_ms
     ]
 
-    last_error = None
+    print(f"取得本数: {len(candles)}")
+    print(f"確定足: {len(closed)}")
 
-    for endpoint in endpoints:
-        try:
-            print("接続先:", endpoint)
+    if closed:
+        latest = closed[-1]
+        print("最新確定足:")
+        print({
+            "openTime": datetime.fromtimestamp(
+                int(latest[0]) / 1000,
+                timezone.utc
+            ).isoformat(),
+            "open": latest[1],
+            "high": latest[2],
+            "low": latest[3],
+            "close": latest[4],
+            "volume": latest[5],
+        })
 
-            url = (
-                endpoint
-                + "/v5/market/kline"
-                + "?category=spot&symbol=BTCUSDT"
-                + "&interval=5&limit=10"
-            )
-
-            data = get_json(url)
-
-            if data.get("retCode") != 0:
-                raise Exception(str(data))
-
-            candles = data["result"]["list"]
-            now_ms = int(
-                datetime.now(timezone.utc).timestamp() * 1000
-            )
-
-            closed = [
-                c for c in candles
-                if int(c[0]) + 5 * 60 * 1000 <= now_ms
-            ]
-
-            print(f"取得本数: {len(candles)}")
-            print(f"確定足: {len(closed)}")
-
-            if closed:
-                print("最新確定足:", closed[0])
-
-            return len(closed)
-
-        except Exception as e:
-            last_error = e
-            print("この接続先は失敗:", repr(e))
-
-    raise Exception(f"全接続先で失敗: {last_error}")
+    return len(closed)
 
 print("===== 6銘柄 5分足データ取得テスト =====")
 
@@ -114,8 +99,8 @@ for symbol, source in ASSETS:
     print(f"\n--- {symbol} ({source}) ---")
 
     try:
-        if source == "Bybit":
-            count = test_bybit()
+        if source == "Binance Spot":
+            count = test_binance()
         else:
             count = test_biquote(symbol)
 
