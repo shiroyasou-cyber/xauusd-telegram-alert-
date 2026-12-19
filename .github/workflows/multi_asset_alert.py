@@ -2,7 +2,7 @@
 import json
 import os
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ASSETS = [
@@ -15,6 +15,8 @@ ASSETS = [
 ]
 
 STATE = Path("multi_asset_last_bars.json")
+STATE_VERSION = 2
+MIGRATION_LOOKBACK_HOURS = 24
 
 
 def get_json(url):
@@ -71,12 +73,14 @@ def find_candles(data):
     return []
 
 
-def ema(values, period):
+def ema_series(values, period):
     alpha = 2 / (period + 1)
-    result = values[0]
+    result = [values[0]]
 
     for value in values[1:]:
-        result = alpha * value + (1 - alpha) * result
+        result.append(
+            alpha * value + (1 - alpha) * result[-1]
+        )
 
     return result
 
@@ -90,22 +94,27 @@ def get_biquote(symbol):
     candles = find_candles(get_json(url))
     result = []
 
-    for c in candles:
-        if "close" not in c:
+    for candle in candles:
+        if "close" not in candle:
             continue
 
-        if str(c.get("isOpen", "false")).lower() in ("true", "1"):
+        if str(
+            candle.get("isOpen", "false")
+        ).lower() in ("true", "1"):
             continue
 
-        bar_time = c.get(
+        bar_time = candle.get(
             "openTime",
-            c.get("time", c.get("timestamp"))
+            candle.get("time", candle.get("timestamp"))
         )
 
         if bar_time is not None:
-            result.append((str(bar_time), float(c["close"])))
+            result.append((
+                str(bar_time),
+                float(candle["close"])
+            ))
 
-    result.sort(key=lambda x: x[0])
+    result.sort(key=lambda item: item[0])
     return result
 
 
@@ -116,24 +125,81 @@ def get_binance():
     )
 
     candles = get_json(url)
-    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    now_ms = int(
+        datetime.now(timezone.utc).timestamp() * 1000
+    )
+
     result = []
 
-    for c in candles:
-        if int(c[6]) < now_ms:
+    for candle in candles:
+        if int(candle[6]) < now_ms:
             bar_time = datetime.fromtimestamp(
-                int(c[0]) / 1000,
+                int(candle[0]) / 1000,
                 timezone.utc
             ).isoformat()
 
-            result.append((bar_time, float(c[4])))
+            result.append((
+                bar_time,
+                float(candle[4])
+            ))
 
     return result
 
 
+def parse_time(value):
+    return datetime.fromisoformat(
+        value.replace("Z", "+00:00")
+    ).astimezone(timezone.utc)
+
+
+def find_crosses(candles):
+    closes = [item[1] for item in candles]
+
+    fast = ema_series(closes, 20)
+    slow = ema_series(closes, 50)
+
+    events = []
+
+    for i in range(1, len(candles)):
+        signal = None
+
+        if fast[i - 1] <= slow[i - 1] and fast[i] > slow[i]:
+            signal = "GOLDEN"
+
+        elif fast[i - 1] >= slow[i - 1] and fast[i] < slow[i]:
+            signal = "DEAD"
+
+        if signal:
+            events.append({
+                "time": candles[i][0],
+                "signal": signal,
+                "close": candles[i][1]
+            })
+
+    return events
+
+
+def send_cross(symbol, event):
+    title = (
+        "🟢 ゴールデンクロス"
+        if event["signal"] == "GOLDEN"
+        else "🔴 デッドクロス"
+    )
+
+    send_telegram(
+        f"{symbol} 5分足\n"
+        f"{title}\n"
+        f"EMA20 / EMA50\n"
+        f"確定足: {event['time']}\n"
+        f"終値: {event['close']}"
+    )
+
+
 def save_state(state):
     temp = STATE.with_suffix(".tmp")
-    temp.write_text(json.dumps(state, ensure_ascii=False, indent=2))
+    temp.write_text(
+        json.dumps(state, ensure_ascii=False, indent=2)
+    )
     temp.replace(STATE)
 
 
@@ -144,12 +210,28 @@ def main():
     if not os.environ.get("TELEGRAM_CHAT_ID"):
         raise RuntimeError("TELEGRAM_CHAT_ID is missing")
 
-    if STATE.exists():
-        state = json.loads(STATE.read_text())
-    else:
-        state = {}
+    old_state = (
+        json.loads(STATE.read_text())
+        if STATE.exists()
+        else {}
+    )
+
+    migrating = old_state.get("version") != STATE_VERSION
+
+    old_assets = (
+        old_state
+        if migrating
+        else old_state.get("assets", {})
+    )
+
+    state = {
+        "version": STATE_VERSION,
+        "assets": {}
+    }
 
     print("===== 6銘柄 EMA20/50 CHECK =====")
+
+    now = datetime.now(timezone.utc)
 
     for symbol, source in ASSETS:
         print(f"\n--- {symbol} ---")
@@ -163,56 +245,105 @@ def main():
 
             if len(candles) < 60:
                 print("確定足不足:", len(candles))
+
+                if not migrating and symbol in old_assets:
+                    state["assets"][symbol] = old_assets[symbol]
+
                 continue
 
-            bar_time, latest_close = candles[-1]
+            latest_time = candles[-1][0]
+
             print("確定足数:", len(candles))
-            print("最新確定足:", bar_time)
+            print("最新確定足:", latest_time)
 
-            if state.get(symbol) == bar_time:
-                print("この足は確認済み")
+            events = find_crosses(candles)
+
+            if migrating:
+                recent = [
+                    event for event in events
+                    if (
+                        now - timedelta(
+                            hours=MIGRATION_LOOKBACK_HOURS
+                        )
+                        <= parse_time(event["time"]) <= now
+                    )
+                ]
+
+                if recent:
+                    event = recent[-1]
+
+                    print(
+                        "移行時の直近クロス:",
+                        event["signal"],
+                        event["time"]
+                    )
+
+                    send_cross(symbol, event)
+                    print("Telegram通知送信:", event["signal"])
+
+                else:
+                    print("移行時の直近24時間にクロスなし")
+
+                state["assets"][symbol] = {
+                    "last_bar": latest_time,
+                    "notified_crosses": [
+                        event["time"] for event in events
+                    ]
+                }
+
+                save_state(state)
                 continue
 
-            closes = [c[1] for c in candles]
+            previous = old_assets.get(symbol, {})
 
-            fast_prev = ema(closes[:-1], 20)
-            slow_prev = ema(closes[:-1], 50)
-            fast_now = ema(closes, 20)
-            slow_now = ema(closes, 50)
+            last_bar = previous.get("last_bar")
 
-            signal = None
+            notified = set(
+                previous.get("notified_crosses", [])
+            )
 
-            if fast_prev <= slow_prev and fast_now > slow_now:
-                signal = "GOLDEN"
-            elif fast_prev >= slow_prev and fast_now < slow_now:
-                signal = "DEAD"
+            new_events = [
+                event for event in events
+                if (
+                    last_bar is not None
+                    and parse_time(event["time"]) > parse_time(last_bar)
+                    and event["time"] not in notified
+                )
+            ]
 
-            if signal:
-                title = (
-                    "🟢 ゴールデンクロス"
-                    if signal == "GOLDEN"
-                    else "🔴 デッドクロス"
+            for event in new_events:
+                send_cross(symbol, event)
+
+                notified.add(event["time"])
+
+                print(
+                    "Telegram通知送信:",
+                    event["signal"],
+                    event["time"]
                 )
 
-                send_telegram(
-                    f"{symbol} 5分足\n"
-                    f"{title}\n"
-                    f"EMA20 / EMA50\n"
-                    f"確定足: {bar_time}\n"
-                    f"終値: {latest_close}"
-                )
+            if not new_events:
+                print("新しいクロスなし")
 
-                print("Telegram通知送信:", signal)
-            else:
-                print("クロスなし")
+            state["assets"][symbol] = {
+                "last_bar": latest_time,
+                "notified_crosses": sorted(
+                    notified.union(
+                        event["time"] for event in events
+                    )
+                )[-100:]
+            }
 
-            state[symbol] = bar_time
             save_state(state)
 
-        except Exception as e:
-            print("取得・判定エラー:", repr(e))
+        except Exception as error:
+            print("取得・判定エラー:", repr(error))
+
+            if not migrating and symbol in old_assets:
+                state["assets"][symbol] = old_assets[symbol]
 
     print("===== CHECK COMPLETE =====")
+    save_state(state)
 
 
 if __name__ == "__main__":
