@@ -29,12 +29,43 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: |
           python - <<'PY'
           import json
           import os
           import urllib.request
           from pathlib import Path
+
+          token = os.environ["TELEGRAM_BOT_TOKEN"]
+          chat_id = os.environ["TELEGRAM_CHAT_ID"]
+
+          def send_telegram(message):
+              payload = json.dumps({
+                  "chat_id": chat_id,
+                  "text": message
+              }).encode()
+
+              req = urllib.request.Request(
+                  f"https://api.telegram.org/bot{token}/sendMessage",
+                  data=payload,
+                  headers={"Content-Type": "application/json"}
+              )
+
+              with urllib.request.urlopen(req, timeout=20) as r:
+                  result = json.loads(r.read().decode())
+
+              if not result.get("ok"):
+                  raise RuntimeError("Telegram notification failed")
+
+          # 手動実行ならテスト通知を送信
+          if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
+              send_telegram(
+                  "✅ Telegram通知テスト成功！\n"
+                  "XAUUSD EMA Cross Alertとの接続を確認しました。"
+              )
+              print("Test notification sent.")
+              raise SystemExit(0)
 
           API = "https://biquote.io/api/XAUUSD/ohlc?interval=5m&limit=288"
           STATE = Path("last_bar.json")
@@ -62,7 +93,6 @@ jobs:
               raise RuntimeError("Not enough closed candles")
 
           latest = bars[-1]
-          previous = bars[-2]
           bar_time = latest["openTime"]
 
           old_state = {}
@@ -74,21 +104,20 @@ jobs:
               raise SystemExit(0)
 
           closes = [float(b["close"]) for b in bars]
+
           fast_prev = ema(closes[:-1], 20)
           slow_prev = ema(closes[:-1], 50)
           fast_now = ema(closes, 20)
           slow_now = ema(closes, 50)
 
           signal = None
+
           if fast_prev <= slow_prev and fast_now > slow_now:
               signal = "GOLDEN"
           elif fast_prev >= slow_prev and fast_now < slow_now:
               signal = "DEAD"
 
           if signal:
-              token = os.environ["TELEGRAM_BOT_TOKEN"]
-              chat_id = os.environ["TELEGRAM_CHAT_ID"]
-
               if signal == "GOLDEN":
                   title = "🟢 ゴールデンクロス"
                   direction = "上昇方向"
@@ -104,21 +133,7 @@ jobs:
                   f"終値：{latest['close']}"
               )
 
-              payload = json.dumps({
-                  "chat_id": chat_id,
-                  "text": message
-              }).encode()
-
-              req = urllib.request.Request(
-                  f"https://api.telegram.org/bot{token}/sendMessage",
-                  data=payload,
-                  headers={"Content-Type": "application/json"}
-              )
-              with urllib.request.urlopen(req, timeout=20) as r:
-                  result = json.loads(r.read().decode())
-                  if not result.get("ok"):
-                      raise RuntimeError("Telegram notification failed")
-
+              send_telegram(message)
               print("Notification sent:", signal)
           else:
               print("No EMA cross.")
@@ -127,6 +142,7 @@ jobs:
           PY
 
       - name: Save checked candle
+        if: github.event_name == 'schedule'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
