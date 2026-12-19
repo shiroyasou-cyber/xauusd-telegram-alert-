@@ -1,5 +1,7 @@
+
 import json
 import urllib.request
+import urllib.error
 from datetime import datetime, timezone
 
 ASSETS = [
@@ -54,36 +56,57 @@ def test_biquote(symbol):
     print(f"確定足: {len(closed)}")
 
     if closed:
-        latest = closed[-1]
-        print("最新足:", latest)
+        print("最新足:", closed[-1])
 
     return len(closed)
 
 def test_bybit():
-    url = (
-        "https://api.bybit.com/v5/market/kline"
-        "?category=spot&symbol=BTCUSDT&interval=5&limit=10"
-    )
-    data = get_json(url)
-
-    if data.get("retCode") != 0:
-        raise Exception(str(data))
-
-    candles = data["result"]["list"]
-    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-
-    closed = [
-        c for c in candles
-        if int(c[0]) + 5 * 60 * 1000 <= now_ms
+    endpoints = [
+        "https://api.bybit.com",
+        "https://api.bytick.com",
     ]
 
-    print(f"取得本数: {len(candles)}")
-    print(f"確定足: {len(closed)}")
+    last_error = None
 
-    if closed:
-        print("最新確定足:", closed[0])
+    for endpoint in endpoints:
+        try:
+            print("接続先:", endpoint)
 
-    return len(closed)
+            url = (
+                endpoint
+                + "/v5/market/kline"
+                + "?category=spot&symbol=BTCUSDT"
+                + "&interval=5&limit=10"
+            )
+
+            data = get_json(url)
+
+            if data.get("retCode") != 0:
+                raise Exception(str(data))
+
+            candles = data["result"]["list"]
+            now_ms = int(
+                datetime.now(timezone.utc).timestamp() * 1000
+            )
+
+            closed = [
+                c for c in candles
+                if int(c[0]) + 5 * 60 * 1000 <= now_ms
+            ]
+
+            print(f"取得本数: {len(candles)}")
+            print(f"確定足: {len(closed)}")
+
+            if closed:
+                print("最新確定足:", closed[0])
+
+            return len(closed)
+
+        except Exception as e:
+            last_error = e
+            print("この接続先は失敗:", repr(e))
+
+    raise Exception(f"全接続先で失敗: {last_error}")
 
 print("===== 6銘柄 5分足データ取得テスト =====")
 
