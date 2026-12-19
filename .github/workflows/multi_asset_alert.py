@@ -144,15 +144,6 @@ def main():
     if not os.environ.get("TELEGRAM_CHAT_ID"):
         raise RuntimeError("TELEGRAM_CHAT_ID is missing")
 
-    # 起動確認のテスト通知
-    send_telegram(
-        "✅ 6銘柄 EMAアラート稼働テスト\n"
-        "Telegram通知が正常に動作しています。\n"
-        "対象: XAUUSD / USDJPY / EURUSD / US30 / AUDJPY / BTCUSDT"
-    )
-
-    print("Telegram test notification sent.")
-
     if STATE.exists():
         state = json.loads(STATE.read_text())
     else:
