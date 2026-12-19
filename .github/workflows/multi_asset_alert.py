@@ -16,6 +16,7 @@ ASSETS = [
 
 STATE = Path("multi_asset_last_bars.json")
 
+
 def get_json(url):
     req = urllib.request.Request(
         url,
@@ -23,6 +24,30 @@ def get_json(url):
     )
     with urllib.request.urlopen(req, timeout=20) as r:
         return json.loads(r.read().decode("utf-8"))
+
+
+def find_candles(data):
+    if isinstance(data, list):
+        if data and isinstance(data[0], dict):
+            if any(
+                k in data[0]
+                for k in ("openTime", "time", "timestamp")
+            ):
+                return data
+
+        for item in data:
+            result = find_candles(item)
+            if result:
+                return result
+
+    if isinstance(data, dict):
+        for value in data.values():
+            result = find_candles(value)
+            if result:
+                return result
+
+    return []
+
 
 def send_telegram(message):
     token = os.environ["TELEGRAM_BOT_TOKEN"]
@@ -45,6 +70,7 @@ def send_telegram(message):
     if not result.get("ok"):
         raise RuntimeError("Telegram notification failed")
 
+
 def ema(values, period):
     alpha = 2 / (period + 1)
     result = values[0]
@@ -54,6 +80,7 @@ def ema(values, period):
 
     return result
 
+
 def get_biquote(symbol):
     url = (
         f"https://biquote.io/api/{symbol}/ohlc"
@@ -61,30 +88,37 @@ def get_biquote(symbol):
     )
 
     data = get_json(url)
-    candles = data.get("bars", [])
+    candles = find_candles(data)
 
-    if not candles:
-        candles = data if isinstance(data, list) else []
+    result = []
 
-    candles = [
-        c for c in candles
-        if isinstance(c, dict)
-        and "close" in c
-        and "openTime" in c
-        and not c.get("isOpen", False)
-    ]
+    for c in candles:
+        if "close" not in c:
+            continue
 
-    candles.sort(key=lambda c: c["openTime"])
+        is_open = str(c.get("isOpen", "false")).lower()
+        if is_open in ("true", "1"):
+            continue
 
-    return [
-        (c["openTime"], float(c["close"]))
-        for c in candles
-    ]
+        bar_time = c.get(
+            "openTime",
+            c.get("time", c.get("timestamp"))
+        )
+
+        if bar_time is None:
+            continue
+
+        result.append((str(bar_time), float(c["close"])))
+
+    result.sort(key=lambda x: x[0])
+
+    return result
+
 
 def get_binance():
     url = (
         "https://data-api.binance.vision/api/v3/klines"
-        "?symbol=BTCUSDT&interval=5m&limit=100"
+        "?symbol=BTCUSDT&interval=5m&limit=200"
     )
 
     candles = get_json(url)
@@ -102,6 +136,15 @@ def get_binance():
             result.append((bar_time, float(c[4])))
 
     return result
+
+
+def save_state(state):
+    temp = STATE.with_suffix(".tmp")
+    temp.write_text(
+        json.dumps(state, ensure_ascii=False, indent=2)
+    )
+    temp.replace(STATE)
+
 
 def main():
     if not os.environ.get("TELEGRAM_BOT_TOKEN"):
@@ -132,6 +175,7 @@ def main():
 
             bar_time, latest_close = candles[-1]
 
+            print("確定足数:", len(candles))
             print("最新確定足:", bar_time)
 
             if state.get(symbol) == bar_time:
@@ -177,15 +221,13 @@ def main():
                 print("クロスなし")
 
             state[symbol] = bar_time
+            save_state(state)
 
         except Exception as e:
             print("取得・判定エラー:", repr(e))
 
-    STATE.write_text(
-        json.dumps(state, ensure_ascii=False, indent=2)
-    )
-
     print("\n===== CHECK COMPLETE =====")
+
 
 if __name__ == "__main__":
     main()
