@@ -121,7 +121,7 @@ def get_biquote(symbol):
 def get_binance():
     url = (
         "https://data-api.binance.vision/api/v3/klines"
-        "?symbol=BTCUSDT&interval=5m&limit=200"
+        "?symbol=BTCUSDT&interval=5m&limit=1000"
     )
 
     candles = get_json(url)
@@ -316,6 +316,12 @@ def main():
 
                 notified.add(event["time"])
 
+                state["assets"][symbol] = {
+                    "last_bar": last_bar,
+                    "notified_crosses": sorted(notified)
+                }
+                save_state(state)
+
                 print(
                     "Telegram通知送信:",
                     event["signal"],
@@ -339,8 +345,9 @@ def main():
         except Exception as error:
             print("取得・判定エラー:", repr(error))
 
-            if not migrating and symbol in old_assets:
-                state["assets"][symbol] = old_assets[symbol]
+            if symbol not in state["assets"]:
+                if not migrating and symbol in old_assets:
+                    state["assets"][symbol] = old_assets[symbol]
 
     print("===== CHECK COMPLETE =====")
     save_state(state)
