@@ -1,8 +1,9 @@
+
 name: XAUUSD EMA Cross Alert
 
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "2-57/5 * * * *"
   workflow_dispatch:
 
 permissions:
